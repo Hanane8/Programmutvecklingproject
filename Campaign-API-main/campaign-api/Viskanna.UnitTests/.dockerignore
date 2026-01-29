@@ -1,0 +1,27 @@
+
+bin/
+obj/
+
+*.user
+*.suo
+
+*.log
+
+.DS_Store
+Thumbs.db
+
+.vscode/
+.idea/
+
+.git/
+.gitignore
+
+Dockerfile
+docker-compose.yml
+
+*.env
+Powered by Gitea
+Version: 1.24.6 Page:
+26ms
+Template:
+2ms

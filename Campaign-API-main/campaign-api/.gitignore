@@ -1,0 +1,13 @@
+bin/
+obj/
+
+.vscode/
+*.user
+*.suo
+
+*.log
+
+.env
+
+.DS_Store
+Thumbs.db

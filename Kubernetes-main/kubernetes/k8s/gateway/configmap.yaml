@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gateway-config
+data:
+  CUSTOMERS_SERVICE_HOST: http://customer
+  ORDERS_SERVICE_HOST: http://order
+  AI_HOST: http://ai
+  RAG_SERVICE_HOST: http://rag
+  OLLAMA_SERVICE_HOST: http://ollama

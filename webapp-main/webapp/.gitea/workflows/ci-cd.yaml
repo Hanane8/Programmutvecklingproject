@@ -1,0 +1,142 @@
+name: CI & CD for ASP.NET Core + React
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch or tag"
+        required: true
+        default: "main"
+
+jobs:
+  build_test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Cache NuGet
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      - name: Restore
+        run: dotnet restore
+
+      - name: Build
+        run: dotnet build --configuration Release --no-restore
+
+      - name: Test (.NET)
+        run: dotnet test --configuration Release --no-build --verbosity normal
+
+      - name: Publish
+        run: dotnet publish ./Webapp/Webapp.csproj -c Release -o ./out
+        # run: dotnet publish ./Webapp/Webapp.csproj -c Release -r linux-x64 --self-contained true -o ./out
+        # run: |
+        #     dotnet publish ./Webapp/Webapp.csproj -c Release -r linux-x64 --self-contained true -o ./out \
+        #       /p:PublishSingleFile=true \
+        #       /p:IncludeNativeLibrariesForSelfExtract=true \
+        #       /p:DebugType=None /p:DebugSymbols=false
+
+      - name: Archive artifact
+        run: tar -C ./out -czf webapp.tar.gz .
+
+      - name: Upload artifact
+        # if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: webapp
+          path: webapp.tar.gz
+
+  deploy_production:
+    needs: build_test
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    steps:
+      # You don't actually need checkout here, but it's fine to keep or remove
+      - uses: actions/checkout@v4
+
+      # Fetch the tarball produced by build_test
+      - name: Download build artifact
+        uses: actions/download-artifact@v3
+        with:
+          name: webapp          # must match the name used in upload step
+          path: .               # will place webapp.tar.gz in the current dir
+
+      - name: Write SSH key (base64)
+        shell: bash
+        env:
+          SSH_KEY_B64: ${{ secrets.SSH_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          umask 177
+          echo "$SSH_KEY_B64" | base64 -d > key.pem
+
+      - name: Preflight & host key
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          APP_DIR: ${{ vars.APP_DIR }}
+          SERVICE_NAME: ${{ vars.SERVICE_NAME }}
+        run: |
+          set -euo pipefail
+          SSH_PORT="${SSH_PORT:-22}"
+          for v in SSH_HOST SSH_USER APP_DIR SERVICE_NAME; do
+            if [ -z "${!v:-}" ]; then echo "$v is EMPTY"; exit 1; else echo "$v is set"; fi
+          done
+          mkdir -p ~/.ssh
+          ssh-keyscan -p "$SSH_PORT" "$SSH_HOST" >> ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          ssh -i key.pem -p "$SSH_PORT" -o BatchMode=yes "$SSH_USER@$SSH_HOST" "echo connected"
+
+      - name: Ship & restart
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          APP_DIR: ${{ vars.APP_DIR }}
+          SERVICE_NAME: ${{ vars.SERVICE_NAME }}
+        run: |
+          set -euo pipefail
+          SSH_PORT="${SSH_PORT:-22}"
+          test -f webapp.tar.gz || { echo "webapp.tar.gz missing"; exit 1; }
+
+          # Upload to a location the user can write to (e.g., /tmp)
+          REMOTE_TMP="/tmp/webapp-${GITHUB_SHA:-$(date +%s)}.tar.gz"
+          scp -i key.pem -P "$SSH_PORT" webapp.tar.gz "$SSH_USER@$SSH_HOST:$REMOTE_TMP"
+
+          # # Use sudo on the server to place and unpack into $APP_DIR
+          # ssh -i key.pem -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" "\
+          #   sudo rm -rf '$APP_DIR/current' && \
+          #   sudo mkdir -p '$APP_DIR/releases' '$APP_DIR/current' && \
+          #   sudo mv '$REMOTE_TMP' '$APP_DIR/releases/webapp.tar.gz' && \
+          #   sudo tar -xzf '$APP_DIR/releases/webapp.tar.gz' -C '$APP_DIR/current' && \
+          #   sudo chown -R '${DEPLOY_USER:-$SSH_USER}:${DEPLOY_USER:-$SSH_USER}' '$APP_DIR' && \
+          #   sudo systemctl restart '$SERVICE_NAME' || (sudo journalctl -u '$SERVICE_NAME' -n 100 --no-pager; false)"
+
+          # Use sudo on the server to place and unpack into $APP_DIR
+          ssh -i key.pem -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" "\
+            sudo rm -rf '$APP_DIR' && \
+            sudo mkdir -p '$APP_DIR' && \
+            sudo mv '$REMOTE_TMP' '$APP_DIR/webapp.tar.gz' && \
+            sudo tar -xzf '$APP_DIR/webapp.tar.gz' -C '$APP_DIR' && \
+            sudo rm '$APP_DIR/webapp.tar.gz' && \
+            sudo chown -R '${DEPLOY_USER:-$SSH_USER}:${DEPLOY_USER:-$SSH_USER}' '$APP_DIR' && \
+            sudo systemctl restart '$SERVICE_NAME' || (sudo journalctl -u '$SERVICE_NAME' -n 100 --no-pager; false)"
+
+#

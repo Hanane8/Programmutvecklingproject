@@ -1,0 +1,76 @@
+name: ViskAnna.Customer CI
+
+on:
+  push:
+    branches: ["Master", "master", "main", "dev"]
+  pull_request:
+    branches: ["Master", "master", "main"]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v3
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Restore
+        run: dotnet restore
+
+      - name: Build
+        run: dotnet build --no-restore --configuration Release
+
+      - name: Test
+        run: dotnet test --no-build --configuration Release
+
+      - name: Build Docker image
+        run: |
+          docker build -t viskanna-customer:${{ github.sha }} .
+
+      - name: Deploy to host (master only)
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/Master' || github.ref == 'refs/heads/main')
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DOCKER_IMAGE_NAME: viskanna-customer
+        run: |
+          set -euo pipefail
+
+          if [ -z "${DEPLOY_HOST:-}" ] || [ -z "${DEPLOY_USER:-}" ] || [ -z "${DEPLOY_SSH_KEY:-}" ]; then
+            echo "Skipping deploy: missing secrets"
+            exit 0
+          fi
+
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rsync openssh-client || true
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          set +e
+          printf '%s' "${DEPLOY_SSH_KEY}" | base64 -d > ~/.ssh/deploy_key 2>/dev/null
+          if [ $? -ne 0 ]; then
+            printf '%s\n' "${DEPLOY_SSH_KEY}" > ~/.ssh/deploy_key
+          fi
+          set -e
+          chmod 600 ~/.ssh/deploy_key
+
+          ssh-keyscan -H "${DEPLOY_HOST}" >> ~/.ssh/known_hosts || true
+
+          # Save docker image to tar and deploy
+          echo "Saving Docker image to tar..."
+          docker save ${DOCKER_IMAGE_NAME}:${{ github.sha }} | gzip > /tmp/image.tar.gz
+
+          echo "Deploying image to ${DEPLOY_HOST}..."
+          scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no /tmp/image.tar.gz ${DEPLOY_USER}@${DEPLOY_HOST}:/tmp/${DOCKER_IMAGE_NAME}.tar.gz
+
+          echo "Loading image on remote host..."
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no ${DEPLOY_USER}@${DEPLOY_HOST} "docker load < /tmp/${DOCKER_IMAGE_NAME}.tar.gz && rm /tmp/${DOCKER_IMAGE_NAME}.tar.gz && docker tag ${DOCKER_IMAGE_NAME}:${{ github.sha }} ${DOCKER_IMAGE_NAME}:latest && echo 'Deploy complete. Update docker-compose.yml to use ${DOCKER_IMAGE_NAME}:latest and run: docker-compose up -d ${DOCKER_IMAGE_NAME}'"

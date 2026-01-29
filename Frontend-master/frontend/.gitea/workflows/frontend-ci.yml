@@ -1,0 +1,73 @@
+name: Frontend CI
+
+on:
+  push:
+    branches: ["master", "dev"]
+  pull_request:
+    branches: ["master"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint --if-present
+
+      - name: Test
+        run: npm test --if-present
+
+      - name: Build
+        run: npm run build
+
+      - name: Deploy to host (master only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${DEPLOY_HOST}" ] || [ -z "${DEPLOY_USER}" ] || [ -z "${DEPLOY_PATH}" ] || [ -z "${DEPLOY_SSH_KEY}" ]; then
+            echo "Skipping deploy: missing secrets"
+            exit 0
+          fi
+
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rsync openssh-client || true
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          # Write the private key safely.
+          # Support two formats for the secret: base64-encoded or raw private key text.
+          set +e
+          printf '%s' "${DEPLOY_SSH_KEY}" | base64 -d > ~/.ssh/deploy_key 2>/dev/null
+          if [ $? -ne 0 ]; then
+            # Not valid base64, write raw
+            printf '%s\n' "${DEPLOY_SSH_KEY}" > ~/.ssh/deploy_key
+          fi
+          set -e
+          chmod 600 ~/.ssh/deploy_key
+
+          ssh-keyscan -H "${DEPLOY_HOST}" >> ~/.ssh/known_hosts || true
+
+          # Run the repo deploy script which handles timestamped releases, health checks and rollback
+          chmod +x ./deploy/deploy.sh
+          ./deploy/deploy.sh

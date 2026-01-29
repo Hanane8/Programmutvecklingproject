@@ -1,0 +1,19 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: external-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: external-api
+  template:
+    metadata:
+      labels:
+        app: external-api
+    spec:
+      containers:
+        - name: external-api
+          image: 172.31.31.202:3000/group2/external-api:1.0
+          ports:
+            - containerPort: 8080

@@ -1,0 +1,25 @@
+FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build
+WORKDIR /src
+
+# Copy both projects
+COPY ViskAnna.Gateway/ViskAnna.Gateway.csproj ViskAnna.Gateway/
+COPY ViskAnna.Ollama/ViskAnna.Ollama.csproj ViskAnna.Ollama/
+
+# Restore Gateway (which will also restore Ollama due to project reference)
+RUN dotnet restore "ViskAnna.Gateway/ViskAnna.Gateway.csproj"
+
+# Copy source code
+COPY ViskAnna.Gateway/ ViskAnna.Gateway/
+COPY ViskAnna.Ollama/ ViskAnna.Ollama/
+
+# Build and publish
+RUN dotnet publish "ViskAnna.Gateway/ViskAnna.Gateway.csproj" -c Release -o /app/publish
+
+FROM mcr.microsoft.com/dotnet/aspnet:9.0 AS runtime
+WORKDIR /app
+
+COPY --from=build /app/publish ./
+
+EXPOSE 5000
+
+ENTRYPOINT ["dotnet", "ViskAnna.Gateway.dll"]

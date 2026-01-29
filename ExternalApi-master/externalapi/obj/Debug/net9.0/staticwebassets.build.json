@@ -1,0 +1,12 @@
+{
+  "Version": 1,
+  "Hash": "eTyM/uxAHcEQaynbbe6jxQjLcSbSjYvMQxoqxCvG2CY=",
+  "Source": "ExternalApi",
+  "BasePath": "_content/ExternalApi",
+  "Mode": "Default",
+  "ManifestType": "Build",
+  "ReferencedProjectsConfiguration": [],
+  "DiscoveryPatterns": [],
+  "Assets": [],
+  "Endpoints": []
+}

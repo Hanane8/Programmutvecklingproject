@@ -1,0 +1,120 @@
+name: CI & CD for Gateway
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch or tag"
+        required: true
+        default: "main"
+
+jobs:
+  build_test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "9.0.x"
+
+      - name: Cache NuGet
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      - name: Restore
+        run: dotnet restore
+
+      - name: Build
+        run: dotnet build --configuration Release --no-restore
+
+      - name: Test (.NET)
+        run: dotnet test --configuration Release --no-build --verbosity normal
+
+      - name: Publish
+        run: dotnet publish ./ViskAnna.Gateway/ViskAnna.Gateway.csproj -c Release -o ./out
+
+      - name: Archive artifact
+        run: tar -C ./out -czf gateway.tar.gz .
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v3
+        with:
+          name: gateway
+          path: gateway.tar.gz
+
+  deploy_production:
+    needs: build_test
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download build artifact
+        uses: actions/download-artifact@v3
+        with:
+          name: gateway
+          path: .
+
+      - name: Write SSH key (base64)
+        shell: bash
+        env:
+          SSH_KEY_B64: ${{ secrets.SSH_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          umask 177
+          echo "$SSH_KEY_B64" | base64 -d > key.pem
+
+      - name: Preflight & host key
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          APP_DIR: ${{ vars.APP_DIR }}
+          SERVICE_NAME: ${{ vars.SERVICE_NAME }}
+        run: |
+          set -euo pipefail
+          SSH_PORT="${SSH_PORT:-22}"
+          for v in SSH_HOST SSH_USER APP_DIR SERVICE_NAME; do
+            if [ -z "${!v:-}" ]; then echo "$v is EMPTY"; exit 1; else echo "$v is set"; fi
+          done
+          mkdir -p ~/.ssh
+          ssh-keyscan -p "$SSH_PORT" "$SSH_HOST" >> ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          ssh -i key.pem -p "$SSH_PORT" -o BatchMode=yes "$SSH_USER@$SSH_HOST" "echo connected"
+
+      - name: Ship & restart
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          APP_DIR: ${{ vars.APP_DIR }}
+          SERVICE_NAME: ${{ vars.SERVICE_NAME }}
+        run: |
+          set -euo pipefail
+          SSH_PORT="${SSH_PORT:-22}"
+          test -f gateway.tar.gz || { echo "gateway.tar.gz missing"; exit 1; }
+
+          REMOTE_TMP="/tmp/gateway-${GITHUB_SHA:-$(date +%s)}.tar.gz"
+          scp -i key.pem -P "$SSH_PORT" gateway.tar.gz "$SSH_USER@$SSH_HOST:$REMOTE_TMP"
+
+          ssh -i key.pem -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" "\
+            sudo rm -rf '$APP_DIR' && \
+            sudo mkdir -p '$APP_DIR' && \
+            sudo mv '$REMOTE_TMP' '$APP_DIR/gateway.tar.gz' && \
+            sudo tar -xzf '$APP_DIR/gateway.tar.gz' -C '$APP_DIR' && \
+            sudo rm '$APP_DIR/gateway.tar.gz' && \
+            sudo chown -R '$SSH_USER:$SSH_USER' '$APP_DIR' && \
+            sudo systemctl restart '$SERVICE_NAME' || (sudo journalctl -u '$SERVICE_NAME' -n 100 --no-pager; false)"

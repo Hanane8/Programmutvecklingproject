@@ -1,0 +1,22 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rag
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rag
+  template:
+    metadata:
+      labels:
+        app: rag
+    spec:
+      containers:
+        - name: rag
+          image: 172.31.31.202:3000/group2/rag:latest
+          ports:
+            - containerPort: 5002
+          env:
+            - name: OLLAMA_HOST
+              value: http://ollama:11434

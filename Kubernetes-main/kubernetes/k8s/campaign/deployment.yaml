@@ -1,0 +1,19 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: campaign
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: campaign
+  template:
+    metadata:
+      labels:
+        app: campaign
+    spec:
+      containers:
+        - name: campaign
+          image: 172.31.31.202:3000/group2/campaign:1.0
+          ports:
+            - containerPort: 8080

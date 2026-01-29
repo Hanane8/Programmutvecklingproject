@@ -1,0 +1,6 @@
+@Viskanna.Campaign_HostAddress = http://localhost:5156
+
+GET {{Viskanna.Campaign_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
